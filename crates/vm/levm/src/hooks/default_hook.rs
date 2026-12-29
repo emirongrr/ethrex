@@ -903,6 +903,33 @@ fn validate_sufficient_max_fee_per_gas_fields(
     Ok(())
 }
 
+/// The checks of the sender's nonce and of the fee caps, in the order the spec makes them and
+/// ahead of the sender's balance, which `prepare_execution` checks first.
+///
+/// A block is invalid whichever check fails, so execution is free to order them, but
+/// `eth_simulateV1` answers with the code of the first one. The order is that of EELS
+/// (`validate_transaction`, then `check_transaction`): a nonce that cannot be incremented, the
+/// max fee per gas, the max fee per blob gas, the nonce.
+pub fn validate_nonce_and_fee_caps(vm: &mut VM<'_>) -> Result<(), VMError> {
+    let sender_nonce = vm.db.get_account(vm.env.origin)?.info.nonce;
+    let nonce_matches = vm.env.disable_nonce_check || sender_nonce == vm.env.tx_nonce;
+    if nonce_matches && sender_nonce == u64::MAX {
+        return Err(TxValidationError::NonceIsMax.into());
+    }
+    validate_sufficient_max_fee_per_gas(vm)?;
+    if let Some(tx_max_fee_per_blob_gas) = vm.env.tx_max_fee_per_blob_gas {
+        validate_max_fee_per_blob_gas(vm, tx_max_fee_per_blob_gas)?;
+    }
+    if !nonce_matches {
+        return Err(TxValidationError::NonceMismatch {
+            expected: sender_nonce,
+            actual: vm.env.tx_nonce,
+        }
+        .into());
+    }
+    Ok(())
+}
+
 pub fn validate_4844_tx(vm: &mut VM<'_>) -> Result<(), VMError> {
     // (11) TYPE_3_TX_PRE_FORK
     if vm.env.config.fork < Fork::Cancun {

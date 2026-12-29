@@ -649,7 +649,6 @@ fn validation_error_code(error: &TxValidationError) -> i32 {
                 -38011 // nonce too high
             }
         }
-        TxValidationError::NonceIsMax => -38011,
         TxValidationError::InsufficientMaxFeePerGas
         | TxValidationError::InsufficientMaxFeePerBlobGas { .. } => -38012,
         TxValidationError::IntrinsicGasTooLow
@@ -668,8 +667,8 @@ fn validation_error_code(error: &TxValidationError) -> i32 {
         | TxValidationError::Type4TxAuthorizationListIsEmpty
         | TxValidationError::Type4TxContractCreation => -32602,
         // The spec's table has no code for the rest (an explicit gas above the EIP-7825
-        // cap, say), and geth answers them from `txValidationError`'s default, which is
-        // also an internal error.
+        // cap or a nonce that cannot be incremented, say), and geth answers them from
+        // `txValidationError`'s default, which is also an internal error.
         _ => -32603,
     }
 }
@@ -2124,6 +2123,66 @@ mod integration_tests {
         .await
         .unwrap_err();
         assert_eq!(error_code(err), -38014);
+    }
+
+    /// The `eth_simulateV1` request of an execution-apis fixture whose account 0xc0.. has
+    /// `state_override` and sends one call with `fields`.
+    fn call_from_c0(validation: bool, state_override: Value, fields: Value) -> Value {
+        let mut call = json!({"from": FRESH_A, "to": FRESH_B});
+        call.as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        json!([{
+            "validation": validation,
+            "blockStateCalls": [{
+                "stateOverrides": {FRESH_A: state_override},
+                "calls": [call],
+            }],
+        }, "latest"])
+    }
+
+    #[tokio::test]
+    async fn validation_checks_the_base_fee_before_the_balance() {
+        // `ethSimulate-simple-no-funds-with-validation.io`,
+        // `ethSimulate-simple-no-funds-with-validation-without-nonces.io` and
+        // `ethSimulate-gas-fees-and-value-error-38014-with-validation.io`: the sender can pay
+        // neither the base fee nor the value.
+        for fields in [
+            json!({"value": "0x3e8", "nonce": "0x0"}),
+            json!({"value": "0x3e8"}),
+        ] {
+            let request = call_from_c0(true, json!({}), fields);
+            assert_eq!(error_code(simulate(request).await.unwrap_err()), -38012);
+        }
+    }
+
+    #[tokio::test]
+    async fn validation_checks_the_nonce_before_the_balance() {
+        // The fee cap covers the base fee, but the sender has no funds.
+        for (nonce, code) in [("0x1", -38010), ("0xb", -38011), ("0xa", -38014)] {
+            let request = call_from_c0(
+                true,
+                json!({"nonce": "0xa"}),
+                json!({"nonce": nonce, "gas": "0x5208", "maxFeePerGas": "0x77359400"}),
+            );
+            let err = simulate(request).await.unwrap_err();
+            assert_eq!(error_code(err), code, "nonce {nonce}");
+        }
+    }
+
+    #[tokio::test]
+    async fn max_nonce_is_an_internal_error() {
+        // `ethSimulate-overflow-nonce.io` and `ethSimulate-overflow-nonce-validation.io`: with
+        // validation the call does not pay the base fee either, which is checked later.
+        for validation in [false, true] {
+            let request = call_from_c0(
+                validation,
+                json!({"nonce": "0xffffffffffffffff"}),
+                json!({}),
+            );
+            let err = simulate(request).await.unwrap_err();
+            assert_eq!(error_code(err), -32603, "validation: {validation}");
+        }
     }
 
     /// A nonce-gapped call (explicit nonce above the account nonce) under

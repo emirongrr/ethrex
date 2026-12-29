@@ -75,6 +75,7 @@ use ethrex_levm::db::gen_db::{
 #[cfg(feature = "rayon")]
 use ethrex_levm::db::{Database, gen_db::CacheDB};
 use ethrex_levm::errors::{InternalError, TxValidationError};
+use ethrex_levm::hooks::default_hook::validate_nonce_and_fee_caps;
 #[cfg(feature = "perf_opcode_timings")]
 use ethrex_levm::timings::{OPCODE_TIMINGS, PRECOMPILES_TIMINGS};
 use ethrex_levm::tracing::LevmCallTracer;
@@ -23511,6 +23512,10 @@ impl LEVM {
         )?;
         vm.validate_base_fee = validate;
         vm.cancel_check = cancel_check;
+        // The first failed check is the answer, so make them in the spec's order.
+        if validate {
+            validate_nonce_and_fee_caps(&mut vm)?;
+        }
 
         vm.execute().map_err(SimulationTxError::from)
     }
